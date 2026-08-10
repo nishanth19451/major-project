@@ -1,0 +1,40 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Segoe UI", system-ui, sans-serif;
+  --font-dyslexic: "OpenDyslexic", "Segoe UI", sans-serif;
+  --color-cream: #faf8f3;
+  --color-cream-dark: #f0ebe0;
+  --color-ink: #1a2332;
+  --color-ink-muted: #4a5568;
+  --color-teal: #2d8f8f;
+  --color-teal-dark: #1f6b6b;
+  --color-sage: #6b9080;
+  --color-warm: #e8a87c;
+}
+
+@layer base {
+  html {
+    font-size: 18px;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    @apply m-0 bg-cream text-ink antialiased;
+    line-height: 1.7;
+    letter-spacing: 0.02em;
+  }
+
+  h1, h2, h3 {
+    @apply font-semibold text-ink leading-snug;
+    letter-spacing: 0.01em;
+  }
+
+  a:focus-visible,
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    @apply outline-2 outline-offset-2 outline-teal;
+  }
+}
