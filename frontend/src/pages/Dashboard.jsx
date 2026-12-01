@@ -1,942 +1,785 @@
-import { Link } from "react-router-dom";
-import { useEffect, useMemo, useState } from "react";
-import { useAuth } from "../context/AuthContext.jsx";
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { useAuth } from '../context/AuthContext.jsx'
 
-const ACTIVITY_KEY = "readease_activities";
-const READING_KEY = "readease_continue_reading";
+const READING_API = 'http://localhost:5000/api/reading/sessions'
+const PROGRESS_API = 'http://localhost:5000/api/progress/summary'
+const WEEKLY_GOAL = 300
 
-const quickLinks = [
-  {
-    title: "Text Assistance",
-    description: "Format and simplify difficult text.",
-    to: "/text-assistance",
-  },
-  {
-    title: "Real-Time Reader",
-    description: "Read text aloud with highlighting.",
-    to: "/realtime-reader",
-  },
-  {
-    title: "Progress",
-    description: "View your reading progress.",
-    to: "/progress-dashboard",
-  },
-];
+function getDateKey(date) {
+  const d = new Date(date)
+  const year = d.getFullYear()
+  const month = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+function getWeekStart() {
+  const date = new Date()
+  date.setHours(0, 0, 0, 0)
+  const day = date.getDay()
+  date.setDate(date.getDate() - (day === 0 ? 6 : day - 1))
+  return date
+}
+
+function formatDuration(seconds) {
+  const totalMinutes = Math.floor((Number(seconds) || 0) / 60)
+  const hours = Math.floor(totalMinutes / 60)
+  const minutes = totalMinutes % 60
+
+  if (hours > 0) return `${hours}h ${minutes}m`
+  return `${minutes} min`
+}
+
+function getFirstName(user) {
+  const name = user?.name || user?.username || user?.email || 'Reader'
+  return name.trim().split(/\s+/)[0]
+}
+
+function getSessionDate(session) {
+  return session.completedAt || session.createdAt
+}
+
+function calculateStreak(sessions) {
+  if (!sessions.length) return 0
+
+  const activeDates = new Set(
+    sessions
+      .filter((session) => getSessionDate(session))
+      .map((session) => getDateKey(getSessionDate(session)))
+  )
+
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+
+  const todayKey = getDateKey(today)
+
+  // If the user has not read today, allow the streak
+  // to continue from yesterday.
+  const startDate = activeDates.has(todayKey)
+    ? today
+    : new Date(today.getTime() - 86400000)
+
+  let streak = 0
+
+  for (let i = 0; i < 366; i++) {
+    const checkDate = new Date(startDate)
+    checkDate.setDate(startDate.getDate() - i)
+
+    if (activeDates.has(getDateKey(checkDate))) {
+      streak++
+    } else {
+      break
+    }
+  }
+
+  return streak
+}
+
+function getAssessmentResult() {
+  try {
+    const saved = localStorage.getItem('dyslexiaAssessmentResults')
+    if (!saved) return null
+
+    const data = JSON.parse(saved)
+
+    if (Array.isArray(data)) {
+      return data.length ? data[data.length - 1] : null
+    }
+
+    if (data?.results && Array.isArray(data.results)) {
+      return data.results.length
+        ? data.results[data.results.length - 1]
+        : null
+    }
+
+    return data
+  } catch {
+    return null
+  }
+}
 
 export default function Dashboard() {
-  const { user } = useAuth();
+  const { user } = useAuth()
 
-  const [activities, setActivities] = useState([]);
-  const [continueReading, setContinueReading] =
-    useState(null);
+  const [sessions, setSessions] = useState([])
+  const [assessment, setAssessment] = useState(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [lastUpdated, setLastUpdated] = useState(null)
 
-  /*
-   * Get the actual logged-in user's name.
-   * Nothing is hard-coded as "Alex".
-   */
-  const userName =
-    user?.name ||
-    user?.username ||
-    user?.email?.split("@")[0] ||
-    "User";
+  const fetchDashboard = useCallback(async () => {
+    try {
+      const session = JSON.parse(
+        localStorage.getItem('readease_session') || 'null'
+      )
 
-  const firstName = userName
-    .trim()
-    .split(" ")[0];
+      if (!session?.token) {
+        setError('Please sign in to view your dashboard.')
+        setLoading(false)
+        return
+      }
 
-  /*
-   * Load dashboard information from localStorage.
-   * Other pages can update these values later when
-   * the backend is connected.
-   */
+      const headers = {
+        Authorization: `Bearer ${session.token}`,
+        'Content-Type': 'application/json',
+      }
+
+      const [readingResponse, progressResponse] = await Promise.allSettled([
+        fetch(READING_API, { headers }),
+        fetch(PROGRESS_API, { headers }),
+      ])
+
+      let readingData = null
+
+      if (readingResponse.status === 'fulfilled') {
+        const response = readingResponse.value
+        if (response.ok) {
+          readingData = await response.json()
+        }
+      }
+
+      const fetchedSessions = Array.isArray(readingData)
+        ? readingData
+        : readingData?.sessions ||
+          readingData?.readingSessions ||
+          readingData?.data ||
+          []
+
+      setSessions(Array.isArray(fetchedSessions) ? fetchedSessions : [])
+
+      // The progress API is also checked so that its connection
+      // can be tested independently from the reading endpoint.
+      if (progressResponse.status === 'fulfilled') {
+        if (!progressResponse.value.ok) {
+          console.warn('Progress summary API unavailable.')
+        }
+      }
+
+      setAssessment(getAssessmentResult())
+      setLastUpdated(new Date())
+      setError('')
+    } catch (err) {
+      setError(err.message || 'Unable to load dashboard.')
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
   useEffect(() => {
-    loadDashboardData();
+    fetchDashboard()
 
-    const handleActivityUpdate = () => {
-      loadDashboardData();
-    };
+    const interval = setInterval(fetchDashboard, 30000)
 
-    window.addEventListener(
-      "readease-activity-updated",
-      handleActivityUpdate
-    );
+    const handleStorage = () => fetchDashboard()
 
-    window.addEventListener(
-      "storage",
-      handleActivityUpdate
-    );
+    window.addEventListener('storage', handleStorage)
 
     return () => {
-      window.removeEventListener(
-        "readease-activity-updated",
-        handleActivityUpdate
-      );
-
-      window.removeEventListener(
-        "storage",
-        handleActivityUpdate
-      );
-    };
-  }, []);
-
-  const loadDashboardData = () => {
-    try {
-      const savedActivities =
-        localStorage.getItem(ACTIVITY_KEY);
-
-      const savedReading =
-        localStorage.getItem(READING_KEY);
-
-      if (savedActivities) {
-        const parsedActivities =
-          JSON.parse(savedActivities);
-
-        setActivities(
-          Array.isArray(parsedActivities)
-            ? parsedActivities
-            : []
-        );
-      } else {
-        setActivities([]);
-      }
-
-      if (savedReading) {
-        setContinueReading(
-          JSON.parse(savedReading)
-        );
-      } else {
-        setContinueReading(null);
-      }
-    } catch (error) {
-      console.error(
-        "Unable to load dashboard data:",
-        error
-      );
-
-      setActivities([]);
-      setContinueReading(null);
+      clearInterval(interval)
+      window.removeEventListener('storage', handleStorage)
     }
-  };
+  }, [fetchDashboard])
 
-  /*
-   * Calculate this week's statistics.
-   */
   const statistics = useMemo(() => {
-    const startOfWeek = new Date();
+    const weekStart = getWeekStart()
 
-    startOfWeek.setDate(
-      startOfWeek.getDate() -
-        startOfWeek.getDay()
-    );
+    const thisWeekSessions = sessions.filter((session) => {
+      const date = getSessionDate(session)
+      return date && new Date(date) >= weekStart
+    })
 
-    startOfWeek.setHours(
-      0,
-      0,
-      0,
+    const totalSeconds = thisWeekSessions.reduce(
+      (sum, session) => sum + (Number(session.duration) || 0),
       0
-    );
+    )
 
-    const weeklyActivities =
-      activities.filter((activity) => {
-        if (!activity.createdAt) {
-          return false;
-        }
+    const wordsRead = thisWeekSessions.reduce(
+      (sum, session) => sum + (Number(session.wordsRead) || 0),
+      0
+    )
 
-        return (
-          new Date(activity.createdAt) >=
-          startOfWeek
-        );
-      });
-
-    const readingMinutes =
-      weeklyActivities.reduce(
-        (total, activity) => {
-          return (
-            total +
-            getMinutes(
-              activity.duration
-            )
-          );
-        },
-        0
-      );
-
-    const words =
-      weeklyActivities.reduce(
-        (total, activity) => {
-          return (
-            total +
-            Number(activity.words || 0)
-          );
-        },
-        0
-      );
+    const activeDays = new Set(
+      thisWeekSessions
+        .filter((session) => getSessionDate(session))
+        .map((session) => getDateKey(getSessionDate(session)))
+    ).size
 
     return {
-      minutes: readingMinutes,
-      sessions: weeklyActivities.length,
-      words,
-      streak: calculateStreak(
-        activities
-      ),
-    };
-  }, [activities]);
+      totalSeconds,
+      sessions: thisWeekSessions.length,
+      wordsRead,
+      activeDays,
+      streak: calculateStreak(sessions),
+      weekSessions: thisWeekSessions,
+    }
+  }, [sessions])
 
-  /*
-   * Most recent activities.
-   */
-  const recentActivities = useMemo(() => {
-    return [...activities]
-      .filter(
-        (activity) =>
-          activity.createdAt
-      )
+  const recentSessions = useMemo(() => {
+    return [...sessions]
+      .filter((session) => getSessionDate(session))
       .sort(
         (a, b) =>
-          new Date(b.createdAt) -
-          new Date(a.createdAt)
+          new Date(getSessionDate(b)) -
+          new Date(getSessionDate(a))
       )
-      .slice(0, 4);
-  }, [activities]);
+      .slice(0, 4)
+  }, [sessions])
 
-  const weeklyGoal = 300;
+  const weeklyData = useMemo(() => {
+    const weekStart = getWeekStart()
 
-  const progressPercentage =
-    Math.min(
-      Math.round(
-        (statistics.minutes /
-          weeklyGoal) *
-          100
-      ),
-      100
-    );
+    return ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(
+      (day, index) => {
+        const date = new Date(weekStart)
+        date.setDate(weekStart.getDate() + index)
+
+        const dayKey = getDateKey(date)
+
+        const seconds = statistics.weekSessions.reduce(
+          (total, session) => {
+            const sessionDate = getSessionDate(session)
+
+            if (!sessionDate || getDateKey(sessionDate) !== dayKey) {
+              return total
+            }
+
+            return total + (Number(session.duration) || 0)
+          },
+          0
+        )
+
+        return {
+          day,
+          seconds,
+          date,
+        }
+      }
+    )
+  }, [statistics.weekSessions])
+
+  const weeklyGoalSeconds = WEEKLY_GOAL * 60
+
+  const goalPercentage = Math.min(
+    Math.round(
+      (statistics.totalSeconds / weeklyGoalSeconds) * 100
+    ),
+    100
+  )
+
+  const maxSeconds = Math.max(
+    ...weeklyData.map((item) => item.seconds),
+    1
+  )
+
+  const assessmentDate =
+    assessment?.completedAt ||
+    assessment?.date ||
+    assessment?.createdAt
+
+  const firstName = getFirstName(user)
+
+  if (loading) {
+    return (
+      <div className="flex min-h-[50vh] items-center justify-center">
+        <p className="text-sm text-ink-muted">
+          Loading your ReadEase dashboard...
+        </p>
+      </div>
+    )
+  }
 
   return (
-    /*
-     * IMPORTANT:
-     * There is no max-w-5xl here.
-     * The dashboard uses the entire width
-     * provided by your layout/sidebar.
-     */
     <div className="w-full min-w-0">
+      <div className="mx-auto w-full max-w-7xl space-y-6 px-4 py-6 sm:px-6 lg:px-8">
 
-      <div className="w-full px-4 py-5 sm:px-6 lg:px-8">
+        {/* HEADER */}
 
-        {/* =========================
-            HEADER
-        ========================= */}
-
-        <div className="rounded-2xl border border-[#E3E7E4] bg-white p-5 shadow-sm sm:p-6">
-
-          <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
-
-            <div className="min-w-0">
-
-              <p className="text-sm font-medium text-[#398078]">
-                Reading dashboard
+        <section className="rounded-2xl border border-cream-dark bg-white p-6 shadow-sm">
+          <div className="flex flex-col gap-5 md:flex-row md:items-center md:justify-between">
+            <div>
+              <p className="text-sm font-medium text-teal-dark">
+                ReadEase Dashboard
               </p>
 
-              <h1 className="mt-1 text-2xl font-semibold tracking-tight text-[#263238] sm:text-3xl">
-                Good morning, {firstName}
+              <h1 className="mt-2 text-2xl font-semibold text-ink sm:text-3xl">
+                Welcome back, {firstName}
               </h1>
 
-              <p className="mt-2 max-w-2xl text-sm leading-6 text-[#68737D]">
-                Keep track of your reading sessions,
-                accessibility tools and progress.
+              <p className="mt-2 max-w-xl text-sm leading-6 text-ink-muted">
+                Your reading tools, assessment and activity are
+                organized in one place. Continue at your own pace.
               </p>
-
             </div>
 
-            <div className="flex shrink-0 gap-3">
-
-              <Link
-                to="/text-assistance"
-                className="rounded-lg border border-[#398078] px-4 py-2.5 text-sm font-medium text-[#398078] transition hover:bg-[#F1F7F5]"
-              >
-                Text Assistance
-              </Link>
-
-              <Link
-                to="/realtime-reader"
-                className="rounded-lg bg-[#398078] px-4 py-2.5 text-sm font-medium text-white transition hover:bg-[#2F6D66]"
-              >
-                Start Reading
-              </Link>
-
-            </div>
-
+            <Link
+              to="/realtime-reader"
+              className="inline-flex shrink-0 items-center justify-center rounded-xl bg-teal px-5 py-3 text-sm font-semibold text-white transition hover:bg-teal-dark"
+            >
+              Start Reading
+            </Link>
           </div>
+        </section>
 
-        </div>
+        {error && (
+          <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
+            {error}
+          </div>
+        )}
 
-        {/* =========================
-            STAT CARDS
-        ========================= */}
+        {/* STATISTICS */}
 
-        <div className="mt-5 grid grid-cols-2 gap-4 xl:grid-cols-4">
-
+        <section className="grid grid-cols-2 gap-4 xl:grid-cols-4">
           <StatCard
             label="Reading Time"
-            value={formatMinutes(
-              statistics.minutes
-            )}
-            description="This week"
+            value={formatDuration(statistics.totalSeconds)}
+            subtitle="This week"
           />
 
           <StatCard
             label="Sessions"
             value={statistics.sessions}
-            description="This week"
+            subtitle="This week"
           />
 
           <StatCard
-            label="Words Assisted"
-            value={statistics.words.toLocaleString()}
-            description="This week"
+            label="Active Days"
+            value={`${statistics.activeDays}/7`}
+            subtitle="This week"
           />
 
           <StatCard
             label="Reading Streak"
-            value={`${statistics.streak} ${
-              statistics.streak === 1
-                ? "day"
-                : "days"
-            }`}
-            description="Current streak"
+            value={`${statistics.streak} ${statistics.streak === 1 ? 'day' : 'days'}`}
+            subtitle="Consecutive days"
           />
+        </section>
 
-        </div>
+        {/* FEATURE CARDS */}
 
-        {/* =========================
-            MAIN GRID
-        ========================= */}
-
-        <div className="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-3">
-
-          {/* RECENT ACTIVITY */}
-
-          <section className="rounded-2xl border border-[#E3E7E4] bg-white p-5 shadow-sm lg:col-span-2">
-
-            <div className="flex items-center justify-between">
-
-              <div>
-                <h2 className="text-lg font-semibold text-[#263238]">
-                  Recent Activity
-                </h2>
-
-                <p className="mt-1 text-sm text-[#68737D]">
-                  Your latest reading activity.
-                </p>
-              </div>
-
-              <Link
-                to="/activity"
-                className="text-sm font-medium text-[#398078] hover:text-[#2F6D66]"
-              >
-                View all
-              </Link>
-
-            </div>
-
-            <div className="mt-4">
-
-              {recentActivities.length > 0 ? (
-                <div className="divide-y divide-[#EEF0EF]">
-
-                  {recentActivities.map(
-                    (activity, index) => (
-                      <ActivityItem
-                        key={
-                          activity.id ||
-                          `${activity.createdAt}-${index}`
-                        }
-                        activity={activity}
-                      />
-                    )
-                  )}
-
-                </div>
-              ) : (
-                <div className="rounded-xl border border-dashed border-[#D8DEDA] bg-[#FAFBFA] px-5 py-8 text-center">
-
-                  <h3 className="text-sm font-semibold text-[#263238]">
-                    No recent activity
-                  </h3>
-
-                  <p className="mx-auto mt-2 max-w-md text-sm leading-5 text-[#68737D]">
-                    Your reading sessions and text
-                    assistance activities will appear
-                    here after you start using ReadEase.
-                  </p>
-
-                  <Link
-                    to="/realtime-reader"
-                    className="mt-4 inline-flex rounded-lg bg-[#398078] px-4 py-2 text-sm font-medium text-white hover:bg-[#2F6D66]"
-                  >
-                    Start a Session
-                  </Link>
-
-                </div>
-              )}
-
-            </div>
-
-          </section>
-
-          {/* QUICK ACTIONS */}
-
-          <section className="rounded-2xl border border-[#E3E7E4] bg-white p-5 shadow-sm">
-
-            <h2 className="text-lg font-semibold text-[#263238]">
-              Quick Actions
+        <section>
+          <div className="mb-4">
+            <h2 className="text-xl font-semibold text-ink">
+              Your Reading Tools
             </h2>
 
-            <p className="mt-1 text-sm text-[#68737D]">
-              Frequently used reading tools.
+            <p className="mt-1 text-sm text-ink-muted">
+              Choose the feature you need.
             </p>
+          </div>
 
-            <div className="mt-4 space-y-3">
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
 
-              {quickLinks.map(
-                (item) => (
-                  <Link
-                    key={item.to}
-                    to={item.to}
-                    className="block rounded-xl border border-[#E5E9E6] bg-[#FAFBFA] p-4 transition hover:border-[#BBD5D0] hover:bg-[#F3F8F6]"
-                  >
+            <FeatureCard
+              title="Text Assistance"
+              description="Adjust text formatting, use bionic reading and make reading more comfortable."
+              link="/text-assistance"
+              label="Open Text Assistance"
+              number="01"
+            />
 
-                    <div className="flex items-center justify-between">
+            <FeatureCard
+              title="Real-Time Reader"
+              description="Listen to text, follow highlighting and work through reading material at your pace."
+              link="/realtime-reader"
+              label="Open Reader"
+              number="02"
+            />
 
-                      <span className="text-sm font-semibold text-[#263238]">
-                        {item.title}
-                      </span>
+            <FeatureCard
+              title="Dyslexia Assessment"
+              description="Access your assessment and view your assessment results."
+              link="/assessment"
+              label="Open Assessment"
+              number="03"
+            />
+          </div>
+        </section>
 
-                      <span className="text-[#398078]">
-                        →
-                      </span>
+        {/* WEEKLY PROGRESS */}
 
-                    </div>
-
-                    <p className="mt-1 text-xs leading-5 text-[#68737D]">
-                      {item.description}
-                    </p>
-
-                  </Link>
-                )
-              )}
-
-            </div>
-
-          </section>
-
-        </div>
-
-        {/* =========================
-            CONTINUE + WEEKLY GOAL
-        ========================= */}
-
-        <div className="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-3">
-
-          {/* CONTINUE READING */}
-
-          <section className="rounded-2xl border border-[#E3E7E4] bg-white p-5 shadow-sm lg:col-span-2">
-
-            <div className="flex items-center justify-between">
-
+        <section className="grid gap-5 xl:grid-cols-3">
+          <div className="rounded-2xl border border-cream-dark bg-white p-6 shadow-sm xl:col-span-2">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
               <div>
-
-                <p className="text-xs font-semibold uppercase tracking-wide text-[#398078]">
-                  Continue Reading
-                </p>
-
-                <h2 className="mt-2 text-lg font-semibold text-[#263238]">
-                  {continueReading?.title ||
-                    "No unfinished session"}
+                <h2 className="text-lg font-semibold text-ink">
+                  Weekly Reading Activity
                 </h2>
 
-              </div>
-
-            </div>
-
-            <p className="mt-2 text-sm leading-6 text-[#68737D]">
-
-              {continueReading?.description ||
-                "You do not have an unfinished reading session. Start a new session when you are ready."}
-
-            </p>
-
-            {continueReading ? (
-              <>
-                <div className="mt-4">
-
-                  <div className="mb-2 flex justify-between text-xs text-[#68737D]">
-
-                    <span>
-                      Reading progress
-                    </span>
-
-                    <span>
-                      {Number(
-                        continueReading.percentage ||
-                          0
-                      )}
-                      %
-                    </span>
-
-                  </div>
-
-                  <div className="h-2 overflow-hidden rounded-full bg-[#E8ECE9]">
-
-                    <div
-                      className="h-full rounded-full bg-[#398078]"
-                      style={{
-                        width: `${Math.min(
-                          Number(
-                            continueReading.percentage ||
-                              0
-                          ),
-                          100
-                        )}%`,
-                      }}
-                    />
-
-                  </div>
-
-                </div>
-
-                <Link
-                  to="/realtime-reader"
-                  className="mt-4 inline-flex rounded-lg bg-[#398078] px-4 py-2.5 text-sm font-medium text-white hover:bg-[#2F6D66]"
-                >
-                  Resume Reading
-                </Link>
-              </>
-            ) : (
-              <Link
-                to="/realtime-reader"
-                className="mt-4 inline-flex rounded-lg border border-[#398078] px-4 py-2.5 text-sm font-medium text-[#398078] hover:bg-[#F1F7F5]"
-              >
-                Start Reading
-              </Link>
-            )}
-
-          </section>
-
-          {/* WEEKLY PROGRESS */}
-
-          <section className="rounded-2xl border border-[#E3E7E4] bg-white p-5 shadow-sm">
-
-            <div className="flex items-start justify-between">
-
-              <div>
-
-                <p className="text-xs font-semibold uppercase tracking-wide text-[#398078]">
-                  Weekly Goal
+                <p className="mt-1 text-sm text-ink-muted">
+                  Reading time recorded this week.
                 </p>
-
-                <p className="mt-2 text-3xl font-semibold text-[#263238]">
-                  {progressPercentage}%
-                </p>
-
               </div>
 
               <Link
                 to="/progress-dashboard"
-                className="text-sm font-medium text-[#398078]"
+                className="text-sm font-medium text-teal-dark hover:underline"
               >
-                Details
+                View details
               </Link>
-
             </div>
 
-            <div className="mt-5">
+            <div className="mt-8 flex h-48 items-end gap-3 sm:gap-5">
+              {weeklyData.map((item) => {
+                const height =
+                  item.seconds > 0
+                    ? Math.max((item.seconds / maxSeconds) * 100, 8)
+                    : 0
 
-              <div className="h-2.5 overflow-hidden rounded-full bg-[#E8ECE9]">
+                const isToday =
+                  getDateKey(item.date) === getDateKey(new Date())
 
+                return (
+                  <div
+                    key={item.day}
+                    className="flex h-full flex-1 flex-col items-center justify-end gap-2"
+                  >
+                    <span className="text-xs text-ink-muted">
+                      {item.seconds > 0
+                        ? Math.round(item.seconds / 60)
+                        : ''}
+                    </span>
+
+                    <div className="flex h-full w-full items-end justify-center">
+                      <div
+                        className={`w-full max-w-10 rounded-t-lg transition-all ${
+                          isToday ? 'bg-teal' : 'bg-teal/60'
+                        }`}
+                        style={{ height: `${height}%` }}
+                        title={`${item.day}: ${formatDuration(item.seconds)}`}
+                      />
+                    </div>
+
+                    <span
+                      className={`text-xs ${
+                        isToday
+                          ? 'font-semibold text-teal-dark'
+                          : 'text-ink-muted'
+                      }`}
+                    >
+                      {item.day}
+                    </span>
+                  </div>
+                )
+              })}
+            </div>
+
+            <div className="mt-6">
+              <div className="flex justify-between text-sm">
+                <span className="text-ink-muted">
+                  Weekly goal
+                </span>
+
+                <span className="font-medium text-ink">
+                  {goalPercentage}%
+                </span>
+              </div>
+
+              <div className="mt-2 h-2.5 overflow-hidden rounded-full bg-cream-dark">
                 <div
-                  className="h-full rounded-full bg-[#398078] transition-all"
+                  className="h-full rounded-full bg-teal transition-all duration-500"
+                  style={{ width: `${goalPercentage}%` }}
+                />
+              </div>
+
+              <div className="mt-2 flex justify-between text-xs text-ink-muted">
+                <span>
+                  {formatDuration(statistics.totalSeconds)}
+                </span>
+
+                <span>5 hours</span>
+              </div>
+            </div>
+          </div>
+
+          {/* WEEKLY GOAL */}
+
+          <div className="rounded-2xl border border-cream-dark bg-white p-6 shadow-sm">
+            <h2 className="text-lg font-semibold text-ink">
+              Weekly Goal
+            </h2>
+
+            <p className="mt-1 text-sm text-ink-muted">
+              Your weekly reading target
+            </p>
+
+            <div className="mt-6 flex flex-col items-center">
+              <div className="relative flex h-36 w-36 items-center justify-center rounded-full border-[12px] border-cream-dark">
+                <div
+                  className="absolute inset-[-12px] rounded-full border-[12px] border-transparent"
                   style={{
-                    width: `${progressPercentage}%`,
+                    borderTopColor:
+                      goalPercentage > 0 ? '#398078' : 'transparent',
+                    transform: `rotate(${goalPercentage * 3.6}deg)`,
                   }}
                 />
 
+                <div className="text-center">
+                  <p className="text-3xl font-semibold text-ink">
+                    {goalPercentage}%
+                  </p>
+
+                  <p className="text-xs text-ink-muted">
+                    completed
+                  </p>
+                </div>
               </div>
 
-              <div className="mt-2 flex justify-between text-xs text-[#68737D]">
+              <p className="mt-5 text-center text-sm leading-6 text-ink-muted">
+                {statistics.totalSeconds === 0
+                  ? 'Start reading to begin your weekly goal.'
+                  : goalPercentage >= 100
+                    ? 'You have reached your weekly reading goal.'
+                    : 'Keep building your reading routine with comfortable sessions.'}
+              </p>
+            </div>
+          </div>
+        </section>
 
-                <span>
-                  {formatMinutes(
-                    statistics.minutes
-                  )}
-                </span>
+        {/* RECENT ACTIVITY AND ASSESSMENT */}
 
-                <span>
-                  5 hours
-                </span>
+        <section className="grid gap-5 xl:grid-cols-3">
+          <div className="rounded-2xl border border-cream-dark bg-white p-6 shadow-sm xl:col-span-2">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <h2 className="text-lg font-semibold text-ink">
+                  Recent Reading Sessions
+                </h2>
 
+                <p className="mt-1 text-sm text-ink-muted">
+                  Your latest recorded activity.
+                </p>
               </div>
 
+              <Link
+                to="/progress-dashboard"
+                className="text-sm font-medium text-teal-dark hover:underline"
+              >
+                View all
+              </Link>
             </div>
 
-            <p className="mt-4 text-sm leading-5 text-[#68737D]">
-              {getGoalMessage(
-                statistics.minutes
-              )}
+            {recentSessions.length === 0 ? (
+              <div className="mt-5 rounded-xl border border-dashed border-cream-dark p-8 text-center">
+                <p className="text-sm font-medium text-ink">
+                  No reading sessions yet
+                </p>
+
+                <p className="mt-2 text-sm text-ink-muted">
+                  Your recorded reading sessions will appear here.
+                </p>
+
+                <Link
+                  to="/realtime-reader"
+                  className="mt-4 inline-flex rounded-lg bg-teal px-4 py-2 text-sm font-medium text-white hover:bg-teal-dark"
+                >
+                  Start Reading
+                </Link>
+              </div>
+            ) : (
+              <div className="mt-5 divide-y divide-cream-dark">
+                {recentSessions.map((session, index) => (
+                  <div
+                    key={session._id || index}
+                    className="flex items-center justify-between gap-4 py-4"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-ink">
+                        {session.textTitle || 'Reading Session'}
+                      </p>
+
+                      <p className="mt-1 text-xs text-ink-muted">
+                        {new Date(
+                          getSessionDate(session)
+                        ).toLocaleDateString(undefined, {
+                          day: 'numeric',
+                          month: 'short',
+                          year: 'numeric',
+                        })}
+                      </p>
+                    </div>
+
+                    <div className="shrink-0 text-right">
+                      <p className="font-medium text-teal-dark">
+                        {formatDuration(session.duration)}
+                      </p>
+
+                      {session.wordsRead > 0 && (
+                        <p className="mt-1 text-xs text-ink-muted">
+                          {session.wordsRead} words
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* ASSESSMENT */}
+
+          <div className="rounded-2xl border border-cream-dark bg-white p-6 shadow-sm">
+            <h2 className="text-lg font-semibold text-ink">
+              Dyslexia Assessment
+            </h2>
+
+            <p className="mt-1 text-sm text-ink-muted">
+              Assessment access and latest saved result.
             </p>
 
-          </section>
+            {assessment ? (
+              <div className="mt-5 rounded-xl bg-cream p-4">
+                <p className="text-sm font-medium text-ink">
+                  Latest assessment
+                </p>
 
+                {assessmentDate && (
+                  <p className="mt-2 text-xs text-ink-muted">
+                    {new Date(assessmentDate).toLocaleDateString()}
+                  </p>
+                )}
+
+                {assessment.score !== undefined && (
+                  <p className="mt-3 text-sm text-ink">
+                    Score: {assessment.score}
+                  </p>
+                )}
+
+                {assessment.result && (
+                  <p className="mt-2 text-sm text-ink">
+                    {assessment.result}
+                  </p>
+                )}
+
+                {assessment.message && (
+                  <p className="mt-2 text-sm text-ink-muted">
+                    {assessment.message}
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="mt-5 rounded-xl bg-cream p-4">
+                <p className="text-sm text-ink">
+                  No saved assessment result found.
+                </p>
+
+                <p className="mt-2 text-xs leading-5 text-ink-muted">
+                  Take the assessment to view your saved results here.
+                </p>
+              </div>
+            )}
+
+            <Link
+              to="/assessment"
+              className="mt-5 flex w-full items-center justify-center rounded-xl bg-teal px-4 py-3 text-sm font-semibold text-white hover:bg-teal-dark"
+            >
+              {assessment ? 'Open Assessment' : 'Start Assessment'}
+            </Link>
+
+            <p className="mt-3 text-xs leading-5 text-ink-muted">
+              ReadEase assessment results are for assistive and
+              research purposes and are not a clinical diagnosis.
+            </p>
+          </div>
+        </section>
+
+        {/* HELP & GUIDANCE */}
+
+        <section className="grid gap-4">
+          <InfoCard
+            title="Help & Guidance"
+            description="Learn about the features of ReadEase and how to use the reading tools."
+            link="/help"
+          />
+        </section>
+
+        {/* FOOTER */}
+
+        <div className="flex flex-col gap-2 border-t border-cream-dark pt-4 sm:flex-row sm:items-center sm:justify-between">
+          <p className="text-xs text-ink-muted">
+            ReadEase — Your reading support platform
+          </p>
+
+          <p className="text-xs text-ink-muted">
+            {lastUpdated
+              ? `Last updated ${lastUpdated.toLocaleTimeString()}`
+              : ''}
+          </p>
+
+          <button
+            onClick={fetchDashboard}
+            className="text-left text-sm font-medium text-teal-dark hover:underline"
+          >
+            Refresh dashboard
+          </button>
         </div>
-
-        {/* =========================
-            LOWER INFORMATION
-        ========================= */}
-
-        <div className="mt-5 grid grid-cols-1 gap-5 md:grid-cols-3">
-
-          <InfoCard
-            title="Accessibility"
-            description="Manage your reading preferences, spacing, fonts and highlighting."
-            linkText="Manage settings"
-            to="/accessibility"
-          />
-
-          <InfoCard
-            title="Reading Tip"
-            description="If a paragraph feels difficult to follow, try increasing spacing and reducing visual clutter."
-            linkText="Adjust reading settings"
-            to="/accessibility"
-          />
-
-          <InfoCard
-            title="Need Help?"
-            description="Learn how to use the real-time reader, text assistance and progress features."
-            linkText="Open Help Center"
-            to="/help"
-          />
-
-        </div>
-
       </div>
-
     </div>
-  );
+  )
 }
 
-/* =========================================================
-   STAT CARD
-========================================================= */
-
-function StatCard({
-  label,
-  value,
-  description,
-}) {
+function StatCard({ label, value, subtitle }) {
   return (
-    <div className="min-w-0 rounded-2xl border border-[#E3E7E4] bg-white p-5 shadow-sm">
+    <div className="min-w-0 rounded-2xl border border-cream-dark bg-white p-5 shadow-sm">
+      <p className="text-sm text-ink-muted">{label}</p>
 
-      <p className="truncate text-sm font-medium text-[#68737D]">
-        {label}
-      </p>
-
-      <p className="mt-2 truncate text-2xl font-semibold tracking-tight text-[#263238]">
+      <p className="mt-3 truncate text-2xl font-semibold text-ink sm:text-3xl">
         {value}
       </p>
 
-      <p className="mt-1 text-xs text-[#98A2B3]">
-        {description}
-      </p>
-
+      <p className="mt-2 text-xs text-ink-muted">{subtitle}</p>
     </div>
-  );
+  )
 }
 
-/* =========================================================
-   ACTIVITY ITEM
-========================================================= */
-
-function ActivityItem({ activity }) {
+function FeatureCard({ title, description, link, label, number }) {
   return (
-    <div className="flex items-center gap-3 py-3">
-
-      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#E8F3F0] text-xs font-semibold text-[#398078]">
-        {getActivityLetter(
-          activity.type
-        )}
-      </div>
-
-      <div className="min-w-0 flex-1">
-
-        <div className="flex items-center justify-between gap-3">
-
-          <p className="truncate text-sm font-medium text-[#263238]">
-            {activity.title ||
-              activity.type ||
-              "Reading Session"}
-          </p>
-
-          <span className="shrink-0 text-xs text-[#98A2B3]">
-            {formatRelativeTime(
-              activity.createdAt
-            )}
-          </span>
-
-        </div>
-
-        <p className="mt-0.5 truncate text-xs text-[#68737D]">
-          {activity.description ||
-            "Reading assistance session"}
+    <div className="flex flex-col rounded-2xl border border-cream-dark bg-white p-5 shadow-sm transition hover:shadow-md">
+      <div className="flex items-center justify-between">
+        <p className="text-xs font-semibold tracking-wide text-teal-dark">
+          FEATURE {number}
         </p>
 
+        <span className="rounded-lg bg-cream px-3 py-1 text-xs text-ink-muted">
+          ReadEase
+        </span>
       </div>
 
-    </div>
-  );
-}
-
-/* =========================================================
-   INFORMATION CARD
-========================================================= */
-
-function InfoCard({
-  title,
-  description,
-  linkText,
-  to,
-}) {
-  return (
-    <div className="rounded-2xl border border-[#E3E7E4] bg-white p-5 shadow-sm">
-
-      <h2 className="text-base font-semibold text-[#263238]">
+      <h3 className="mt-4 text-lg font-semibold text-ink">
         {title}
-      </h2>
+      </h3>
 
-      <p className="mt-2 text-sm leading-5 text-[#68737D]">
+      <p className="mt-2 flex-1 text-sm leading-6 text-ink-muted">
         {description}
       </p>
 
       <Link
-        to={to}
-        className="mt-4 inline-block text-sm font-semibold text-[#398078] hover:text-[#2F6D66]"
+        to={link}
+        className="mt-5 inline-flex items-center justify-center rounded-xl border border-teal px-4 py-3 text-sm font-semibold text-teal-dark transition hover:bg-cream"
       >
-        {linkText}
+        {label}
       </Link>
-
     </div>
-  );
+  )
 }
 
-/* =========================================================
-   DURATION
-========================================================= */
-
-function getMinutes(duration) {
-  if (!duration) {
-    return 0;
-  }
-
-  if (typeof duration === "number") {
-    return duration;
-  }
-
-  const value =
-    String(duration).toLowerCase();
-
-  const hours =
-    value.match(/(\d+)\s*h/);
-
-  const minutes =
-    value.match(/(\d+)\s*m/);
-
+function InfoCard({ title, description, link }) {
   return (
-    (hours
-      ? Number(hours[1]) * 60
-      : 0) +
-    (minutes
-      ? Number(minutes[1])
-      : 0)
-  );
-}
+    <div className="rounded-2xl border border-cream-dark bg-white p-5 shadow-sm">
+      <h3 className="text-base font-semibold text-ink">
+        {title}
+      </h3>
 
-/* =========================================================
-   FORMAT READING TIME
-========================================================= */
+      <p className="mt-2 text-sm leading-6 text-ink-muted">
+        {description}
+      </p>
 
-function formatMinutes(minutes) {
-  if (!minutes) {
-    return "0 min";
-  }
-
-  const hours = Math.floor(
-    minutes / 60
-  );
-
-  const remaining =
-    minutes % 60;
-
-  if (hours === 0) {
-    return `${remaining} min`;
-  }
-
-  if (remaining === 0) {
-    return `${hours}h`;
-  }
-
-  return `${hours}h ${remaining}m`;
-}
-
-/* =========================================================
-   READING STREAK
-========================================================= */
-
-function calculateStreak(activities) {
-  if (!activities.length) {
-    return 0;
-  }
-
-  const dates = [
-    ...new Set(
-      activities
-        .filter(
-          (activity) =>
-            activity.createdAt
-        )
-        .map((activity) =>
-          new Date(
-            activity.createdAt
-          )
-            .toISOString()
-            .split("T")[0]
-        )
-    ),
-  ].sort().reverse();
-
-  if (!dates.length) {
-    return 0;
-  }
-
-  const today = new Date();
-
-  today.setHours(
-    0,
-    0,
-    0,
-    0
-  );
-
-  let streak = 0;
-
-  for (
-    let i = 0;
-    i < dates.length;
-    i++
-  ) {
-    const expected =
-      new Date(today);
-
-    expected.setDate(
-      today.getDate() - i
-    );
-
-    const expectedDate =
-      expected
-        .toISOString()
-        .split("T")[0];
-
-    if (dates[i] === expectedDate) {
-      streak++;
-    } else {
-      break;
-    }
-  }
-
-  return streak;
-}
-
-/* =========================================================
-   ACTIVITY LETTER
-========================================================= */
-
-function getActivityLetter(type) {
-  if (!type) {
-    return "R";
-  }
-
-  const value =
-    type.toLowerCase();
-
-  if (value.includes("text")) {
-    return "T";
-  }
-
-  if (value.includes("reader")) {
-    return "R";
-  }
-
-  return "A";
-}
-
-/* =========================================================
-   RELATIVE TIME
-========================================================= */
-
-function formatRelativeTime(date) {
-  if (!date) {
-    return "";
-  }
-
-  const difference = Math.floor(
-    (Date.now() -
-      new Date(date).getTime()) /
-      60000
-  );
-
-  if (difference < 1) {
-    return "Just now";
-  }
-
-  if (difference < 60) {
-    return `${difference}m ago`;
-  }
-
-  if (difference < 1440) {
-    return `${Math.floor(
-      difference / 60
-    )}h ago`;
-  }
-
-  if (difference < 2880) {
-    return "Yesterday";
-  }
-
-  return new Date(
-    date
-  ).toLocaleDateString("en-IN", {
-    day: "numeric",
-    month: "short",
-  });
-}
-
-/* =========================================================
-   WEEKLY GOAL MESSAGE
-========================================================= */
-
-function getGoalMessage(minutes) {
-  if (minutes === 0) {
-    return "Start a reading session to begin building your weekly progress.";
-  }
-
-  if (minutes < 60) {
-    return "You have started your weekly reading routine.";
-  }
-
-  if (minutes < 180) {
-    return "Good progress. Continue with comfortable, consistent sessions.";
-  }
-
-  if (minutes < 300) {
-    return "You are getting close to your weekly reading goal.";
-  }
-
-  return "You have reached your weekly reading goal.";
+      <Link
+        to={link}
+        className="mt-4 inline-block text-sm font-semibold text-teal-dark hover:underline"
+      >
+        Open →
+      </Link>
+    </div>
+  )
 }

@@ -352,13 +352,6 @@ export default function Help() {
               title="Real-Time Reader"
               description="Listen to text with sentence highlighting."
             />
-
-            <QuickLink
-              to="/accessibility"
-              title="Accessibility"
-              description="Manage your reading preferences."
-            />
-
             <QuickLink
               to="/progress-dashboard"
               title="Progress"
@@ -436,12 +429,11 @@ export default function Help() {
                           category
                         )
                       }
-                      className={`whitespace-nowrap rounded-full px-3.5 py-2 text-xs font-medium transition ${
-                        selectedCategory ===
-                        category
+                      className={`whitespace-nowrap rounded-full px-3.5 py-2 text-xs font-medium transition ${selectedCategory ===
+                          category
                           ? "bg-[#397F76] text-white"
                           : "border border-[#DCE2DE] bg-white text-[#68746F] hover:bg-[#F5F7F6]"
-                      }`}
+                        }`}
                     >
                       {category}
                     </button>
@@ -469,11 +461,10 @@ export default function Help() {
                       return (
                         <article
                           key={faq.id}
-                          className={`overflow-hidden rounded-xl border transition ${
-                            isOpen
+                          className={`overflow-hidden rounded-xl border transition ${isOpen
                               ? "border-[#BFD7D2] bg-[#FAFCFB]"
                               : "border-[#E5E9E7] bg-white"
-                          }`}
+                            }`}
                         >
 
                           <button
@@ -502,11 +493,10 @@ export default function Help() {
                             </div>
 
                             <span
-                              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-sm transition ${
-                                isOpen
+                              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-sm transition ${isOpen
                                   ? "rotate-45 border-[#397F76] text-[#397F76]"
                                   : "border-[#DCE2DE] text-[#75817C]"
-                              }`}
+                                }`}
                             >
                               +
                             </span>

@@ -18,24 +18,27 @@ export function AuthProvider({ children }) {
       ready,
       isLoggedIn: Boolean(user),
       login: async (email, password) => {
-        const session = auth.login(email, password)
+        const session = await auth.login(email, password)
         setUser(session)
         return session
       },
+
       register: async (payload) => {
-        const session = auth.register(payload)
+        const session = await auth.register(payload)
         setUser(session)
         return session
       },
+      
       logout: () => {
         auth.logout()
         setUser(null)
       },
-    }),
-    [user, ready],
+       }),
+   
+[user, ready],
   )
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
+return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
 
 export function useAuth() {

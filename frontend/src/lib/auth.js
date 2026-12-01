@@ -1,26 +1,46 @@
-const USERS_KEY = 'readease_users'
 const SESSION_KEY = 'readease_session'
+const API_BASE_URL = 'http://localhost:5000/api/auth'
 
-function readUsers() {
-  try {
-    const raw = localStorage.getItem(USERS_KEY)
-    if (raw) return JSON.parse(raw)
-  } catch {
-    /* ignore corrupt storage */
-  }
-
-  const demoUser = {
-    id: crypto.randomUUID(),
-    name: 'Alex',
-    email: 'demo@readease.app',
-    password: 'demo1234',
-  }
-  localStorage.setItem(USERS_KEY, JSON.stringify([demoUser]))
-  return [demoUser]
+function saveSession(session) {
+  localStorage.setItem(SESSION_KEY, JSON.stringify(session))
 }
 
-function writeUsers(users) {
-  localStorage.setItem(USERS_KEY, JSON.stringify(users))
+async function requestAuth(endpoint, payload) {
+  let response
+
+  try {
+    response = await fetch(`${API_BASE_URL}/${endpoint}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    })
+  } catch (error) {
+    throw new Error(
+      'Cannot reach the ReadEase backend. Check that it is running and allow local network access in your browser.'
+    )
+  }
+
+  const data = await response.json().catch(() => ({}))
+
+  if (!response.ok) {
+    throw new Error(data.message || 'The request failed. Please try again.')
+  }
+
+  if (!data.token || !data.user) {
+    throw new Error('The server response is missing the user session.')
+  }
+
+  const session = {
+    id: data.user.id,
+    name: data.user.name,
+    email: data.user.email,
+    token: data.token,
+  }
+
+  saveSession(session)
+  return session
 }
 
 export function getSession() {
@@ -32,46 +52,19 @@ export function getSession() {
   }
 }
 
-export function login(email, password) {
-  const normalized = email.trim().toLowerCase()
-  const user = readUsers().find(
-    (u) => u.email.toLowerCase() === normalized && u.password === password,
-  )
-
-  if (!user) {
-    throw new Error('Email or password is incorrect. Please try again.')
-  }
-
-  const session = { id: user.id, name: user.name, email: user.email }
-  localStorage.setItem(SESSION_KEY, JSON.stringify(session))
-  return session
+export function register({ name, email, password }) {
+  return requestAuth('register', {
+    name: name.trim(),
+    email: email.trim().toLowerCase(),
+    password,
+  })
 }
 
-export function register({ name, email, password }) {
-  const trimmedName = name.trim()
-  const normalized = email.trim().toLowerCase()
-
-  if (!trimmedName) throw new Error('Please enter your name.')
-  if (!normalized.includes('@')) throw new Error('Please enter a valid email.')
-  if (password.length < 8) throw new Error('Password must be at least 8 characters.')
-
-  const users = readUsers()
-  if (users.some((u) => u.email.toLowerCase() === normalized)) {
-    throw new Error('An account with this email already exists.')
-  }
-
-  const newUser = {
-    id: crypto.randomUUID(),
-    name: trimmedName,
-    email: normalized,
+export function login(email, password) {
+  return requestAuth('login', {
+    email: email.trim().toLowerCase(),
     password,
-  }
-
-  writeUsers([...users, newUser])
-
-  const session = { id: newUser.id, name: newUser.name, email: newUser.email }
-  localStorage.setItem(SESSION_KEY, JSON.stringify(session))
-  return session
+  })
 }
 
 export function logout() {

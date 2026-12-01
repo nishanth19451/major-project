@@ -13,6 +13,9 @@ import ProgressDashboard from './pages/ProgressDashboard.jsx'
 import RealtimeReader from './pages/RealtimeReader.jsx'
 import Register from './pages/Register.jsx'
 import TextAssistance from './pages/TextAssistance.jsx'
+import EarlyDetection from './pages/EarlyDetection.jsx'
+import Assessment from './pages/Assesment.jsx'
+import AssessmentResults from './pages/AssesmentResult.jsx'
 
 export default function App() {
   return (
@@ -42,6 +45,9 @@ export default function App() {
           <Route path="/progress-dashboard" element={<ProgressDashboard />} />
           <Route path="/realtime-reader" element={<RealtimeReader />} />
           <Route path="/text-assistance" element={<TextAssistance />} />
+          <Route path="/early-detection" element={<EarlyDetection />}/>
+          <Route path="/assessment" element={<Assessment />}/>
+          <Route path="/assessment-results" element={<AssessmentResults />}/>
         </Route>
       </Routes>
     </BrowserRouter>
